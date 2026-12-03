@@ -1,14 +1,12 @@
-version: "3.9"
-
 # ┌─────────────────────────────────────────────────────────────────────┐
 # │  Azure OpenAI RAG — Docker Compose                                  │
 # │                                                                     │
 # │  Two containers:                                                    │
-# │    frontend  → serves the UI  (port 5000)                          │
-# │    backend   → RAG API / FAISS (port 8000, also on internal net)   │
+# │    frontend  → serves the UI  (port 5000)                           │
+# │    backend   → RAG API / FAISS (port 8000, also on internal net)    │
 # │                                                                     │
 # │  Both share the same rag-net bridge network.                        │
-# │  The frontend never talks to Azure OpenAI directly — only backend. │
+# │  The frontend never talks to Azure OpenAI directly — only backend.  │
 # └─────────────────────────────────────────────────────────────────────┘
 
 services:
@@ -29,9 +27,6 @@ services:
     networks:
       - rag-net
     restart: unless-stopped
-    # Health check — Docker will poll /health every 10s.
-    # The frontend waits until this passes before it starts.
-    # start_period gives the backend time to build/load the FAISS index.
     healthcheck:
       test: ["CMD", "python", "-c",
              "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]

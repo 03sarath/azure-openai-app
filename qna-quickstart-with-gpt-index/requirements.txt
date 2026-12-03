@@ -1,0 +1,9 @@
+# Azure OpenAI RAG — LlamaIndex Quickstart dependencies
+httpx==0.29.0
+openai==3.63.0
+llama-index==0.14.26
+llama-index-core==0.14.26
+llama-index-llms-azure-openai==0.7.0
+llama-index-embeddings-azure-openai==0.7.0
+tiktoken==0.14.0
+python-dotenv==1.2.4

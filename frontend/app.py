@@ -1,106 +1,128 @@
-"""
-Frontend — thin Flask UI layer
--------------------------------
-This app ONLY serves the HTML page and proxies API calls to the backend container.
-It contains zero RAG or AI logic — that all lives in backend/api.py.
+"""Frontend — thin Flask UI layer.
 
-Environment variable:
-  BACKEND_URL  — set to http://backend:8000 inside Docker (via docker-compose)
-                 defaults to http://localhost:8000 for local development
+Serves the HTML page and proxies API calls to the backend service.
+Contains zero RAG or AI logic — that all lives in `backend/api.py`.
 """
+
+from __future__ import annotations
 
 import os
+from pathlib import Path
+
 import requests
-from requests.exceptions import ConnectionError, Timeout
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, Response, jsonify, render_template, request
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import RequestException, Timeout
 
-app = Flask(__name__)
-
-BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
-
-# Reusable error response when the backend is not yet reachable
-def backend_unavailable():
-    return jsonify({"error": "Backend is still starting up. Please wait a moment and refresh."}), 503
+DEFAULT_BACKEND_URL = "http://localhost:8000"
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 
-# ── Page ─────────────────────────────────────────────────────────────────
-@app.route("/")
-def home():
-    return render_template("index.html")
+def backend_unavailable() -> tuple[Response, int]:
+    """Return a clean 503 error when the backend cannot be reached."""
+    return (
+        jsonify({"error": "Backend is still starting up. Please wait a moment and refresh."}),
+        503,
+    )
 
 
-# ── API proxy routes ──────────────────────────────────────────────────────
-# Every route wraps the backend call in try/except so that if the backend
-# is briefly unreachable (e.g. still building the FAISS index) the browser
-# gets a clean JSON error instead of a 500 traceback.
-
-@app.route("/api/health")
-def health():
+def _forward_response(resp: requests.Response) -> tuple[Response, int]:
+    """Safely parse JSON from backend response."""
     try:
-        resp = requests.get(f"{BACKEND_URL}/health", timeout=5)
         return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+    except ValueError:
+        return jsonify({"error": "Invalid response from backend service."}), 502
 
 
-@app.route("/api/documents")
-def list_documents():
-    try:
-        resp = requests.get(f"{BACKEND_URL}/documents", timeout=10)
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+def create_app(backend_url: str | None = None) -> Flask:
+    """Create and configure the frontend Flask proxy application."""
+    target_url = (backend_url or os.getenv("BACKEND_URL", DEFAULT_BACKEND_URL)).rstrip("/")
+    flask_app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
+    _register_routes(flask_app, target_url)
+    return flask_app
 
 
-@app.route("/api/documents/add", methods=["POST"])
-def add_document():
-    try:
-        file = request.files["file"]
-        resp = requests.post(
-            f"{BACKEND_URL}/documents/add",
-            files={"file": (file.filename, file.stream, file.content_type)},
-            timeout=60,  # indexing can take a few seconds
-        )
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+def _register_routes(flask_app: Flask, target_url: str) -> None:
+    """Attach UI and proxy routes to the Flask app."""
 
+    @flask_app.route("/")
+    def home() -> str:
+        return render_template("index.html")
 
-@app.route("/api/documents/delete/<filename>", methods=["DELETE"])
-def delete_document(filename: str):
-    try:
-        resp = requests.delete(f"{BACKEND_URL}/documents/delete/{filename}", timeout=30)
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+    @flask_app.route("/api/health")
+    def health() -> tuple[Response, int]:
+        try:
+            resp = requests.get(f"{target_url}/health", timeout=5)
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
+    @flask_app.route("/api/documents")
+    def list_documents() -> tuple[Response, int]:
+        try:
+            resp = requests.get(f"{target_url}/documents", timeout=10)
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
-@app.route("/api/documents/reindex/<filename>", methods=["POST"])
-def reindex_document(filename: str):
-    try:
-        resp = requests.post(f"{BACKEND_URL}/documents/reindex/{filename}", timeout=60)
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+    @flask_app.route("/api/documents/add", methods=["POST"])
+    def add_document() -> tuple[Response, int]:
+        if "file" not in request.files:
+            return jsonify({"error": "No file provided"}), 400
+        uploaded = request.files["file"]
+        if not uploaded.filename:
+            return jsonify({"error": "No file selected"}), 400
 
+        try:
+            resp = requests.post(
+                f"{target_url}/documents/add",
+                files={"file": (uploaded.filename, uploaded.stream, uploaded.content_type)},
+                timeout=60,
+            )
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
-@app.route("/api/ask", methods=["POST"])
-def ask():
-    try:
-        resp = requests.post(f"{BACKEND_URL}/ask", json=request.get_json(), timeout=60)
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+    @flask_app.route("/api/documents/delete/<filename>", methods=["DELETE"])
+    def delete_document(filename: str) -> tuple[Response, int]:
+        try:
+            resp = requests.delete(f"{target_url}/documents/delete/{filename}", timeout=30)
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
+    @flask_app.route("/api/documents/reindex/<filename>", methods=["POST"])
+    def reindex_document(filename: str) -> tuple[Response, int]:
+        try:
+            resp = requests.post(f"{target_url}/documents/reindex/{filename}", timeout=60)
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
-@app.route("/api/history/clear", methods=["POST"])
-def clear_history():
-    try:
-        resp = requests.post(f"{BACKEND_URL}/history/clear", timeout=5)
-        return jsonify(resp.json()), resp.status_code
-    except (ConnectionError, Timeout):
-        return backend_unavailable()
+    @flask_app.route("/api/ask", methods=["POST"])
+    def ask() -> tuple[Response, int]:
+        try:
+            resp = requests.post(
+                f"{target_url}/ask",
+                json=request.get_json(silent=True) or {},
+                timeout=60,
+            )
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
+
+    @flask_app.route("/api/history/clear", methods=["POST"])
+    def clear_history() -> tuple[Response, int]:
+        try:
+            resp = requests.post(f"{target_url}/history/clear", timeout=5)
+            return _forward_response(resp)
+        except (RequestsConnectionError, Timeout, RequestException):
+            return backend_unavailable()
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    # Bind to 0.0.0.0 inside Docker container so host port 5000 maps cleanly
+    host = os.getenv("FLASK_HOST", "0.0.0.0")  # nosec B104
+    port = int(os.getenv("PORT", "5000"))
+    application = create_app()
+    application.run(host=host, port=port, debug=False)

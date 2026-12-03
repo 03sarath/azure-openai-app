@@ -1,11 +1,21 @@
 venv/
+.venv/
 
-# FAISS vector store — generated at runtime, do not commit
+# Generated vector stores & indices — do not commit
 vector_store/
+qna-chat-with-langchain/vector_store/
+qna-quickstart-with-gpt-index/storage/
 
-# Python cache
+# Python cache & test artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
 
 # Environment secrets
-
+.env
+.env.*
+!.env.example
